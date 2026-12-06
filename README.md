@@ -32,3 +32,7 @@ handles them fine on its own.
 - Discord inline-plays mp4/webm; other formats (e.g. .mov) show as a link.
 - Discord caches unfurls aggressively, so re-pasting can show a stale embed.
 - No API token needed: block metadata comes from are.na's public v2 API.
+
+## Slop disclaimer
+
+This repo is AI-generated slop, written by an AI assistant at the account owner's request. It was tested against the live are.na API, but not against a real Discord unfurl. It works as far as that goes, but read the code before you trust it. It's short.

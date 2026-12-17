@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-fxarena.cgi - fxtwitter-style embed proxy for are.na video blocks.
+fxarena.cgi - fxtwitter-style embed proxy for are.na videos and GIFs.
 
 Uploading a video to are.na gives you a block page Discord won't unfurl as a
 playable video. Point Discord at this CGI instead and it unfurls an inline
-player; humans get bounced to the real are.na page.
+player. GIFs use the original animated image. Humans get bounced to are.na.
 
 tilde.club format: drop this file in ~/public_html/cgi-bin/, chmod +x it.
 
@@ -20,10 +20,11 @@ import json
 import os
 import re
 import sys
-import urllib.request
 import urllib.error
+import urllib.request
+from urllib.parse import parse_qs, urlsplit
 
-API = "https://api.are.na/v2/blocks/{}"
+API = "https://api.are.na/v3/blocks/{}"
 PAGE = "https://www.are.na/block/{}"
 
 BOT_UA = (
@@ -33,12 +34,21 @@ BOT_UA = (
 )
 
 
-def get_block_id():
-    """Pull the block id out of PATH_INFO or QUERY_STRING, whatever shape it takes."""
-    raw = (os.environ.get("PATH_INFO") or "") + "&" + (os.environ.get("QUERY_STRING") or "")
-    m = re.search(r"(?:are\.na/(?:block|channel/[^/]+/block)/?|[?&](?:id|u|url|block)=|/)?"
-                  r"(\d{5,12})", raw)
-    return m.group(1) if m else None
+def get_block_id(query):
+    """Read a block path, bare ID, or are.na URL, not unrelated query digits."""
+    candidates = [os.environ.get("PATH_INFO", "")]
+    candidates.extend(query[key][0] for key in ("id", "u", "url", "block") if key in query)
+    for candidate in candidates:
+        try:
+            url = urlsplit(candidate)
+        except ValueError:
+            continue
+        if url.netloc and url.hostname not in {"are.na", "www.are.na"}:
+            continue
+        match = re.fullmatch(r"/?(?:(?:channel/[^/]+/)?block/)?([0-9]{5,12})/?", url.path)
+        if match:
+            return match.group(1)
+    return None
 
 
 def respond(status, headers, body=""):
@@ -54,68 +64,114 @@ def redirect(url):
     respond("302 Found", {
         "Location": url,
         "Cache-Control": "public, max-age=300",
+        "Vary": "User-Agent",
     })
 
 
 def fetch_block(block_id):
     req = urllib.request.Request(
         API.format(block_id),
-        headers={"User-Agent": "fxarena/1.0 (embed proxy)", "Accept": "application/json"},
+        headers={"User-Agent": "fxarena/1.1 (embed proxy)", "Accept": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
-            return json.load(r)
-    except (urllib.error.URLError, urllib.error.HTTPError, ValueError, TimeoutError):
+        with urllib.request.urlopen(req, timeout=5) as r:
+            block = json.load(r)
+            return block if isinstance(block, dict) else None
+    except (urllib.error.URLError, ValueError, TimeoutError):
         return None
 
 
-def embed_page(block_id, block):
-    att = block.get("attachment") or {}
-    video = att.get("url") or ""
-    ctype = att.get("content_type") or "video/mp4"
-    size = att.get("file_size_display") or ""
+def mime_type(item):
+    return (item.get("content_type") or "").partition(";")[0].strip().lower()
 
+
+def is_gif(item, url):
+    # Some attachments are served as generic binary even with a .gif filename.
+    mime = mime_type(item)
+    return mime == "image/gif" or (
+        mime in {"", "application/octet-stream"} and urlsplit(url).path.lower().endswith(".gif")
+    )
+
+
+def poster(image):
+    # are.na provides the size of each resized variant separately.
+    for variant in ("large", "medium", "small"):
+        if (image.get(variant) or {}).get("src"):
+            return image[variant]
+    return image
+
+
+def component_embed(title, desc, page, video):
+    """Discord's legacy player hides descriptions; a media gallery can show both."""
+    def plain_markdown(text):
+        return re.sub(r"([\\`*_{}\[\]()#+.!|>~<>-])", r"\\\1", text)
+
+    heading = f"**[{plain_markdown(' '.join(title.split())[:200])}]({page})**"
+    text = {"type": 10, "content": ""}
+    data = {"component": {"type": 17, "components": [
+        text, {"type": 12, "items": [{"media": {"url": video}}]},
+    ]}}
+    # Escape '<' inside the script and keep payloads under Discord's 3,000-byte cap.
+    excerpt = desc if len(desc) <= 1500 else desc[:1499].rstrip() + "…"
+    while True:
+        text["content"] = f"{heading}\n{plain_markdown(excerpt)}"
+        payload = json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+        if len(payload.encode("utf-8")) <= 3000:
+            return f'<script id="discord:component-embed" type="application/json">{payload}</script>'
+        if not excerpt:
+            return ""
+        excerpt = excerpt[:len(excerpt) // 2].rstrip() + "…" if len(excerpt) > 1 else ""
+
+
+def embed_page(block_id, block, *, gif="", video="", ctype="", discord=False, force_video=False):
     title = block.get("title") or "Untitled"
-    desc = (block.get("description") or "").strip()
-    user = (block.get("user") or {}).get("username") or "someone"
-    if not desc:
-        desc = f"block by {user}"
-    if size:
-        desc = f"{desc} · {size}"
+    desc = ((block.get("description") or {}).get("plain") or "").strip()
+    page = PAGE.format(block_id)
+    e_page = html.escape(page, quote=True)
+    image = block.get("image") or {}
+    preview = poster(image) if video else image
+    thumb = gif or preview.get("src")
+    # A description card is the fallback if Discord cannot show the component embed.
+    inline = bool(video and (force_video or not (discord and desc)))
 
-    thumb = ""
-    for key in ("large", "display", "square", "thumb", "original"):
-        u = ((block.get("image") or {}).get(key) or {}).get("url")
-        if u:
-            thumb = u
-            break
-
-    e_title = html.escape(title, quote=True)
-    e_desc = html.escape(desc, quote=True)
-    e_video = html.escape(video, quote=True)
-    e_ctype = html.escape(ctype, quote=True)
-    e_thumb = html.escape(thumb, quote=True)
-    e_page = html.escape(PAGE.format(block_id), quote=True)
+    def meta(key, value):
+        attr = "name" if key.startswith("twitter:") else "property"
+        return f'<meta {attr}="{key}" content="{html.escape(str(value), quote=True)}">'
 
     tags = [
         '<meta charset="utf-8">',
-        f'<title>{e_title} - are.na</title>',
-        '<meta property="og:type" content="video.other">',
-        '<meta property="og:site_name" content="are.na">',
-        f'<meta property="og:title" content="{e_title}">',
-        f'<meta property="og:description" content="{e_desc}">',
-        f'<meta property="og:url" content="{e_page}">',
-        f'<meta property="og:video" content="{e_video}">',
-        f'<meta property="og:video:secure_url" content="{e_video}">',
-        f'<meta property="og:video:type" content="{e_ctype}">',
-        '<meta name="twitter:card" content="player">',
-        f'<meta name="twitter:title" content="{e_title}">',
-        f'<meta name="twitter:description" content="{e_desc}">',
-        f'<meta name="twitter:player" content="{e_video}">',
+        f'<title>{html.escape(title)} - are.na</title>',
+        meta("og:type", "video.other" if inline else "website"),
+        meta("og:site_name", "are.na"),
+        meta("og:title", title),
+        meta("og:url", page),
+        meta("twitter:card", "player" if inline else "summary_large_image"),
+        meta("twitter:title", title),
     ]
+    if desc:
+        tags.extend([meta("og:description", desc), meta("twitter:description", desc)])
+    if inline:
+        tags.extend([
+            meta("og:video", video),
+            meta("og:video:secure_url", video),
+            meta("og:video:type", ctype),
+            meta("twitter:player", video),
+        ])
+    elif video and discord and ctype in {"video/mp4", "video/webm", "video/quicktime"}:
+        component = component_embed(title, desc, page, video)
+        if component:
+            tags.append(component)
     if thumb:
-        tags.append(f'<meta property="og:image" content="{e_thumb}">')
-        tags.append(f'<meta name="twitter:image" content="{e_thumb}">')
+        tags.append(meta("og:image", thumb))
+        if gif:
+            tags.append(meta("og:image:type", "image/gif"))
+        # Attachment GIFs can have a separate still poster, not the same dimensions.
+        if not gif or gif == image.get("src"):
+            for dimension in ("width", "height"):
+                value = preview.get(dimension)
+                if isinstance(value, int) and value > 0:
+                    tags.append(meta(f"og:image:{dimension}", value))
+        tags.append(meta("twitter:image", thumb))
 
     body = (
         "<!doctype html>\n<html><head>\n" + "\n".join(tags) +
@@ -124,6 +180,7 @@ def embed_page(block_id, block):
     respond("200 OK", {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "public, max-age=3600",
+        "Vary": "User-Agent",
     }, body)
 
 
@@ -132,42 +189,54 @@ def usage_page():
 <html><head><meta charset="utf-8"><title>fxarena</title></head>
 <body>
 <h1>fxarena</h1>
-<p>fxtwitter for are.na videos. Give it a block:</p>
+<p>fxtwitter for are.na videos and GIFs. Give it a block:</p>
 <ul>
   <li><code>fxarena.cgi/block/12345678</code></li>
   <li><code>fxarena.cgi?id=12345678</code></li>
   <li><code>fxarena.cgi?url=https://www.are.na/block/12345678</code></li>
 </ul>
-<p>Paste the fxarena URL in Discord and the video embeds inline.
-Non-video blocks just bounce to are.na.</p>
+<p>Paste the fxarena URL in Discord to embed a video or GIF.
+Other blocks just bounce to are.na.</p>
 </body></html>"""
     respond("200 OK", {"Content-Type": "text/html; charset=utf-8"}, body)
 
 
 def main():
-    block_id = get_block_id()
+    query = parse_qs(os.environ.get("QUERY_STRING", ""), keep_blank_values=True)
+    block_id = get_block_id(query)
     if not block_id:
         usage_page()
         return
 
-    block = fetch_block(block_id)
-    if not block:
-        # API hiccup or private block: let are.na itself deal with it.
-        redirect(PAGE.format(block_id))
-        return
-
-    att = block.get("attachment") or {}
-    is_video = (att.get("url") or "") and "video" in (att.get("content_type") or "")
-    if not is_video:
-        # Images, text, links: are.na's own embeds are fine, don't get in the way.
-        redirect(PAGE.format(block_id))
-        return
-
     ua = (os.environ.get("HTTP_USER_AGENT") or "").lower()
-    if any(bot in ua for bot in BOT_UA) or "raw" in (os.environ.get("QUERY_STRING") or ""):
-        embed_page(block_id, block)
-    else:
+    raw = query.get("raw") == ["1"]
+    if not (raw or any(bot in ua for bot in BOT_UA)):
         redirect(PAGE.format(block_id))
+        return
+
+    block = fetch_block(block_id)
+    if block and block.get("visibility") == "public":
+        att = block.get("attachment") or {}
+        image = block.get("image") or {}
+        src = att.get("url") or ""
+        image_src = image.get("src") or ""
+        ctype = mime_type(att)
+        gif = video = ""
+        if src and ctype.startswith("video/"):
+            video = src
+        elif src and is_gif(att, src):
+            gif = src
+        elif image_src and is_gif(image, image_src):
+            gif = image_src
+        if gif or video:
+            embed_page(
+                block_id, block, gif=gif, video=video, ctype=ctype,
+                discord=raw or "discordbot" in ua,
+                force_video=query.get("view") == ["video"],
+            )
+            return
+
+    redirect(PAGE.format(block_id))
 
 
 if __name__ == "__main__":

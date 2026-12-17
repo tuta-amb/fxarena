@@ -8,6 +8,8 @@ import unittest
 from contextlib import redirect_stdout
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlsplit
+from xml.etree import ElementTree
 from unittest.mock import patch
 
 
@@ -15,12 +17,15 @@ class Meta(HTMLParser):
     def __init__(self, document):
         super().__init__()
         self.tags = {}
+        self.links = {}
         self.feed(document)
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag == 'meta' and 'content' in attrs:
             self.tags[attrs.get('property') or attrs.get('name')] = attrs['content']
+        if tag == 'link' and 'href' in attrs:
+            self.links[attrs.get('type')] = attrs['href']
 
 
 class TestFxArena(unittest.TestCase):
@@ -38,9 +43,11 @@ class TestFxArena(unittest.TestCase):
         self.cgi = runpy.run_path(str(Path(__file__).with_name('fxarena.py')))
         self.main = self.cgi['main']
 
-    def render(self, block=None, ua='Discordbot/2.0', query='', path='/block/12345678'):
+    def render(self, block=None, ua='Discordbot/2.0', query='', path='/block/12345678', **environ):
         output = io.StringIO()
-        with patch.dict(os.environ, PATH_INFO=path, QUERY_STRING=query, HTTP_USER_AGENT=ua), \
+        with patch.dict(os.environ, dict({'SCRIPT_NAME': '/~tester/cgi-bin/fxarena.py',
+                                         'HTTP_HOST': 'preview.example', 'HTTPS': 'on'},
+                                        PATH_INFO=path, QUERY_STRING=query, HTTP_USER_AGENT=ua, **environ)), \
                 patch.dict(self.main.__globals__, fetch_block=lambda _: block), redirect_stdout(output):
             self.main()
         status, body = output.getvalue().split('\r\n\r\n', 1)
@@ -92,7 +99,7 @@ class TestFxArena(unittest.TestCase):
         block = dict(self.video, title='</script><script>',
                      description={'plain': '</script> ' * 1000})
         _, body, _ = self.render(block)
-        self.assertEqual(body.count('</script>'), 1)
+        self.assertEqual(body.count('</script>'), 2)
         content, _ = self.component(body)
         self.assertIn('script', content['content'])
 
@@ -111,10 +118,8 @@ class TestFxArena(unittest.TestCase):
         status, _, _ = self.render(self.gif, ua='Mozilla/5.0', query='raw=1')
         self.assertIn('200 OK', status)
 
-    def test_missing_private_and_non_gif_blocks_redirect(self):
-        png = copy.deepcopy(self.gif)
-        png['image'].update(content_type='image/png', src='https://cdn.example/still.png')
-        for block in (None, png, dict(self.gif, visibility='private')):
+    def test_missing_and_private_blocks_never_get_an_embed(self):
+        for block in (None, dict(self.gif, visibility='private'), dict(self.gif, visibility='unlisted')):
             status, _, _ = self.render(block)
             self.assertIn('302 Found', status)
 
@@ -145,3 +150,150 @@ class TestFxArena(unittest.TestCase):
         # An explicit id parameter remains a supported block-id form.
         _, _, tags = self.render(self.gif, query='id=87654321', path='')
         self.assertEqual(tags['og:url'], 'https://www.are.na/block/87654321')
+
+
+    def test_uploaders_display_name_and_site_name_per_format(self):
+        block = dict(self.gif, user={'name': 'Display Name', 'slug': 'account-slug'})
+        _, body, tags = self.render(block, ua='Slackbot')
+        self.assertEqual(tags['og:site_name'], 'Are.na')
+        self.assertEqual(tags['og:title'], 'Animation · Display Name')
+        self.assertEqual(tags['twitter:title'], tags['og:title'])
+        schema = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', body)[1])
+        self.assertEqual(schema['author']['name'], 'Display Name')
+        _, body, tags = self.render(block)
+        self.assertEqual(tags['og:title'], 'Animation')
+        content, _ = self.component(body)
+        self.assertIn('Are.na', content['content'])
+        self.assertIn('Display Name', content['content'])
+        self.assertNotIn('account-slug', content['content'])
+        href = Meta(body).links['application/json+oembed']
+        self.assertTrue(href.startswith('https://preview.example/~tester/cgi-bin/fxarena.py?'))
+        _, body, _ = self.render(block, ua='', query=urlsplit(href).query, path='')
+        data = json.loads(body)
+        self.assertEqual(data['author_name'], 'Display Name')
+        self.assertEqual(data['author_url'], 'https://www.are.na/account-slug')
+        self.assertEqual(data['provider_name'], 'Are.na')
+        self.assertEqual(data['type'], 'photo')
+        self.assertEqual(data['url'], self.gif_url)
+
+    def test_text_block_body_only_in_markdown_capable_formats(self):
+        block = {'visibility': 'public', 'type': 'Text', 'title': '<s> Text',
+                 'description': {'markdown': '**Description**\nsecond line', 'plain': 'Description\nsecond line',
+                                 'html': '<p><strong>Description</strong><br />second line</p>'},
+                 'content': {'markdown': '*Actual body*\nsecond paragraph',
+                             'html': '<p><em>Actual body</em><br />second paragraph</p>'},
+                 'image': {'src': 'https://cdn.example/no-image-for-text.png'},
+                 'source': {'title': 'Source Title', 'url': 'https://example.com/page_(test)?a=1&b=2'}}
+        _, body, tags = self.render(block)
+        self.assertEqual(tags['og:description'], 'Description\nsecond line')
+        self.assertEqual(tags['twitter:card'], 'summary')
+        self.assertNotIn('og:image', tags)
+        self.assertNotIn('Actual body', str(tags))
+        content, = self.component(body)
+        self.assertIn('**Description**\nsecond line\n*Actual body*\nsecond paragraph', content['content'])
+        self.assertIn('From: [Source Title](<https://example.com/page_(test)?a=1&b=2>)', content['content'])
+        xml_href = Meta(body).links['text/xml+oembed']
+        _, body, _ = self.render(block, ua='', query=urlsplit(xml_href).query + '&maxwidth=120&maxheight=170')
+        result = ElementTree.fromstring(body)
+        self.assertEqual(result.findtext('type'), 'rich')
+        self.assertEqual(result.findtext('width'), '120')
+        self.assertEqual(result.findtext('height'), '170')
+        self.assertIn('<em>Actual body</em>', result.findtext('html'))
+        self.assertIn('From: <a href="https://example.com/page_(test)?a=1&amp;b=2">Source Title</a>',
+                      result.findtext('html'))
+
+    def test_static_image_and_other_previews(self):
+        image = {'src': 'https://cdn.example/still.png', 'content_type': 'image/png',
+                 'width': 800, 'height': 400, 'alt_text': 'Taken from below',
+                 'small': {'src': 'https://cdn.example/small.webp', 'width': 200, 'height': 100}}
+        for kind in ('Image', 'Link', 'Embed', 'Attachment', 'Pending', 'FutureType'):
+            with self.subTest(kind=kind):
+                block = {'visibility': 'public', 'type': kind, 'image': image,
+                         'embed': {'html': '<iframe src="https://example.org/never-forward"></iframe>'}}
+                status, body, tags = self.render(block)
+                self.assertIn('200 OK', status)
+                self.assertEqual(tags['og:image'], image['src'])
+                self.assertEqual(tags['og:image:alt'], image['alt_text'])
+                _, gallery = self.component(body)
+                self.assertEqual(gallery['items'][0], {'media': {'url': image['src']},
+                                                       'description': image['alt_text']})
+                self.assertNotIn('never-forward', body)
+                _, body, _ = self.render(block, ua='', query='oembed=1&maxwidth=300&maxheight=150')
+                result = json.loads(body)
+                self.assertEqual(result['type'], 'photo' if kind == 'Image' else 'link')
+                self.assertEqual(result['thumbnail_url'], image['small']['src'])
+                self.assertEqual(result['thumbnail_width'], 200)
+                self.assertNotIn('never-forward', body)
+
+    def test_external_embed_thumbnail_fallback_and_no_preview(self):
+        block = {'visibility': 'public', 'type': 'Embed', 'title': 'Media',
+                 'embed': {'thumbnail_url': 'https://example.org/thumb.webp', 'width': 800, 'height': 400}}
+        _, body, tags = self.render(block)
+        self.assertEqual(tags['og:image'], block['embed']['thumbnail_url'])
+        self.assertNotIn('og:image:width', tags)  # Embed dimensions are not thumbnail dimensions.
+        _, gallery = self.component(body)
+        self.assertEqual(gallery['items'][0]['media']['url'], block['embed']['thumbnail_url'])
+        _, body, tags = self.render(dict(block, embed=None))
+        self.assertNotIn('og:image', tags)
+        self.assertEqual(len(self.component(body)), 1)
+
+    def test_no_inline_unsupported_video_and_no_gif_still(self):
+        block = copy.deepcopy(self.video)
+        block['attachment']['content_type'] = 'video/x-msvideo'
+        _, body, tags = self.render(block)
+        self.assertNotIn('og:video', tags)
+        self.assertNotIn(self.mp4_url, body)
+        _, body, _ = self.render(self.gif, query='oembed=1&maxheight=300')
+        result = json.loads(body)
+        self.assertEqual(result['type'], 'link')
+        self.assertNotIn('thumbnail_url', result)
+
+    def test_video_player_discovery_and_oembed(self):
+        _, _, tags = self.render(self.video, ua='Twitterbot')
+        self.assertIn('player=1', tags['twitter:player'])
+        self.assertEqual(tags['twitter:player:stream'], self.mp4_url)
+        status, body, _ = self.render(self.video, ua='', query=urlsplit(tags['twitter:player']).query)
+        self.assertIn('200 OK', status)
+        self.assertIn('<video ', body)
+        self.assertIn(self.mp4_url, body)
+        _, body, _ = self.render(self.video, ua='', query='oembed=1&maxheight=120')
+        data = json.loads(body)
+        self.assertEqual(data['type'], 'video')
+        self.assertEqual(data['height'], 120)
+        self.assertIn('<video ', data['html'])
+
+    def test_payload_limits_preserve_gallery_source_and_both_text_sections(self):
+        block = dict(self.video, description={'markdown': 'DESC 🤯' * 3000, 'plain': 'Description'},
+                     source={'title': 'Source Title', 'url': 'https://example.com/original'})
+        _, body, tags = self.render(block)
+        content, gallery = self.component(body)
+        self.assertIn('From: [Source Title](<https://example.com/original>)', content['content'])
+        self.assertIn('DESC 🤯', content['content'])
+        self.assertEqual(gallery['items'][0]['media']['url'], self.mp4_url)
+        self.assertNotIn('og:video', tags)
+        self.assertNotIn('embedUrl', body)
+        block.update(type='Text', content={'markdown': 'BODY 🛠️' * 3000})
+        _, body, _ = self.render(block)
+        content, = self.component(body)
+        self.assertIn('BODY 🛠️', content['content'])
+        self.assertIn('DESC 🤯', content['content'])
+
+    def test_oembed_does_not_allow_active_html_or_untrusted_route_parts(self):
+        block = {'visibility': 'public', 'type': 'Text', 'title': '</script><img onerror="x">',
+                 'content': {'markdown': 'Body', 'html': '<p onclick="evil()">keep <a href="javascript:x">bad</a>'
+                    '<a href="https://example.com/path">good</a><iframe src="https://example.com/evil"></iframe>'
+                    '<script>bad code</script></p>'},
+                 'source': {'url': 'javascript:bad', 'title': 'malicious'}}
+        _, body, _ = self.render(block, ua='', query='oembed=1')
+        result = json.loads(body)
+        self.assertIn('<a href="https://example.com/path">good</a>', result['html'])
+        for token in ('onclick', 'javascript:', 'iframe', '<script>'):
+            self.assertNotIn(token, result['html'])
+        _, body, _ = self.render(block, HTTP_HOST='offsite.example/#')
+        self.assertFalse(Meta(body).links)
+        self.assertEqual(body.count('</script>'), 2)
+        for query in ('oembed=1', 'player=1'):
+            status, _, _ = self.render(dict(block, visibility='private'), query=query)
+            self.assertIn('404 Not Found', status)
+        status, _, _ = self.render(block, query='oembed=1&format=other')
+        self.assertIn('501 Not Implemented', status)

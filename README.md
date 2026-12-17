@@ -1,18 +1,15 @@
 # fxarena
 
-fxtwitter for are.na videos and animated GIFs. It gives Discord a playable
-preview for videos and uses the original animated file for GIFs.
+Rich previews for public Are.na blocks. Paste an fxarena link in Discord or another chat app that unfurls links. Clicking it takes people to Are.na.
 
 ## Install
 
 Drop `fxarena.py` in `~/public_html/cgi-bin/` (tilde.club format) and
-`chmod +x` it. Needs python3, no dependencies. If your host only runs `.cgi`
+`chmod +x` it. Needs Python 3, no dependencies. If your host only runs `.cgi`
 files, configure `.py` as CGI or create a `fxarena.cgi` symlink to
 `fxarena.py` in the CGI directory (if the host follows CGI symlinks).
 
 ## Use
-
-Swap the are.na block URL for the fxarena one and paste it in Discord:
 
 ```
 https://tilde.club/~you/cgi-bin/fxarena.py/block/12345678
@@ -22,24 +19,21 @@ https://tilde.club/~you/cgi-bin/fxarena.py?id=12345678
 https://tilde.club/~you/cgi-bin/fxarena.py?url=https://www.are.na/block/12345678
 ```
 
-Discord gets the original GIF as `og:image`. Videos without a description
-use the inline player. If a video has a description, a Discord component
-embed puts the text above the player and falls back to a description card
-if components are unavailable. Add `?view=video` (or `&view=video`) to force
-the player-only preview, which hides the description in Discord.
+| Block | Preview |
+| --- | --- |
+| Text | Title and description in ordinary metadata; Markdown body in Discord components and rendered formatting in rich oEmbed. |
+| Image / GIF | The image, including the original animated GIF rather than a still. |
+| Link / Embed / Attachment | Are.na's preview image when available. Otherwise a text-only card. External players and HTML are not forwarded. |
+| Uploaded MP4 / WebM / MOV | Inline video for Discord if there is no caption or source link. With either, a Discord component shows the text and the video together, with a still and description as the fallback. |
+| Pending / other | Available metadata and a preview image if Are.na provides one. |
 
-Humans get a 302 to the block. Add `?raw=1` to inspect the embed markup.
-Unsupported blocks and private or missing blocks redirect to are.na as well.
-
-## Notes
-
-- No API token needed: block metadata comes from are.na's public v3 API.
-- Discord caches previews. Add a fresh query parameter such as `?v=2` to a
-  block path when sharing a link after updating the CGI, for example
-  `fxarena.py/block/12345678?v=2`. A bare all-digit query string is also a
-  block ID, while key/value parameters like `?v=2` are not.
+- Cards include the title, description (plain text or Markdown as appropriate), and uploader's display name. Discord's component shows the source as a `From:` link when provided.
+- Open Graph and X/Twitter Cards are the fallback metadata. The page also publishes Schema.org JSON-LD and discovers both JSON and XML oEmbed. To query oEmbed directly, add `?oembed=1&format=json&url=https%3A%2F%2Fwww.are.na%2Fblock%2F12345678` to the script URL. XML and `maxwidth` / `maxheight` are supported. A photo falls back to a link if Are.na has no image variant within the requested size.
+- Add `?view=video` (or `&view=video`) to force the Discord player-only preview. Discord's inline player needs a poster image; open the block directly if a player isn't shown.
+- Regular browser requests redirect to Are.na. Use `?raw=1` on a block path to inspect the full preview markup. Private, unlisted, and missing blocks are not embedded. No Are.na token is needed.
+- Discord caches previews. Use a fresh query parameter such as `?v=2` on a block path when sharing a link after updating the CGI. `?v=2` alone is not a block ID.
 - Run `python3 -m unittest -v` for the offline tests.
 
 ## Slop disclaimer
 
-This repo is AI-generated slop, written by an AI assistant at the account owner's request. It was tested against the live are.na API, but not against a real Discord unfurl. It works as far as that goes, but read the code before you trust it. It's short.
+This repo is AI-generated slop, written by an AI assistant at the account owner's request. The CGI was tested against the live Are.na API with the Discordbot user agent. An actual Discord chat unfurl and X/Twitter card rendering have not been tested.

@@ -5,18 +5,20 @@ preview for videos and uses the original animated file for GIFs.
 
 ## Install
 
-Drop `fxarena.cgi` in `~/public_html/cgi-bin/` (tilde.club format) and
-`chmod +x` it. Needs python3, no dependencies.
+Drop `fxarena.py` in `~/public_html/cgi-bin/` (tilde.club format) and
+`chmod +x` it. Needs python3, no dependencies. If your host only runs `.cgi`
+files, configure `.py` as CGI or create a `fxarena.cgi` symlink to
+`fxarena.py` in the CGI directory (if the host follows CGI symlinks).
 
 ## Use
 
 Swap the are.na block URL for the fxarena one and paste it in Discord:
 
 ```
-https://tilde.club/~you/cgi-bin/fxarena.cgi/block/12345678
-https://tilde.club/~you/cgi-bin/fxarena.cgi/12345678
-https://tilde.club/~you/cgi-bin/fxarena.cgi?id=12345678
-https://tilde.club/~you/cgi-bin/fxarena.cgi?url=https://www.are.na/block/12345678
+https://tilde.club/~you/cgi-bin/fxarena.py/block/12345678
+https://tilde.club/~you/cgi-bin/fxarena.py/12345678
+https://tilde.club/~you/cgi-bin/fxarena.py?id=12345678
+https://tilde.club/~you/cgi-bin/fxarena.py?url=https://www.are.na/block/12345678
 ```
 
 Discord gets the original GIF as `og:image`. Videos without a description

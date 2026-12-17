@@ -35,7 +35,7 @@ class TestFxArena(unittest.TestCase):
     }, 'image': {'large': {'src': 'https://cdn.example/poster.png', 'width': 720, 'height': 720}}}
 
     def setUp(self):
-        self.cgi = runpy.run_path(str(Path(__file__).with_name('fxarena.cgi')))
+        self.cgi = runpy.run_path(str(Path(__file__).with_name('fxarena.py')))
         self.main = self.cgi['main']
 
     def render(self, block=None, ua='Discordbot/2.0', query='', path='/block/12345678'):
@@ -119,10 +119,19 @@ class TestFxArena(unittest.TestCase):
             self.assertIn('302 Found', status)
 
     def test_block_url_arguments(self):
-        for query, path in (('id=12345678', ''), ('', '/12345678'),
-                            ('url=https%3A%2F%2Fwww.are.na%2Fblock%2F12345678', '')):
-            status, _, tags = self.render(self.gif, query=query, path=path)
-            self.assertIn('200 OK', status)
-            self.assertEqual(tags['og:url'], 'https://www.are.na/block/12345678')
+        cases = (
+            ('id=12345678', '', '12345678'),
+            ('', '/12345678', '12345678'),
+            ('url=https%3A%2F%2Fwww.are.na%2Fblock%2F12345678', '', '12345678'),
+            ('url=https%3A%2F%2Fwww.are.na%2Fchannel%2F234567%2Fchannel-2026%2Fblock%2F34567890', '', '34567890'),
+            ('url=https%3A%2F%2Fwww.are.na%2Fchannel%2F246810%2Fmy-channel-2025%2Fblock%2F45678901', '', '45678901'),
+            ('url=https%3A%2F%2Fwww.are.na%2Fchannel%2F234567%2Fchannel-2026%2Fblock%2F56789012%3Ftracking%3D987654', '', '56789012'),
+        )
+        for query, path, expected_id in cases:
+            with self.subTest(query=query, path=path):
+                status, _, tags = self.render(self.gif, query=query, path=path)
+                self.assertIn('200 OK', status)
+                self.assertEqual(tags['og:url'], f'https://www.are.na/block/{expected_id}')
+
         _, body, _ = self.render(query='v=12345678', path='')
         self.assertIn('<h1>fxarena</h1>', body)

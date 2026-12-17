@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-fxarena.cgi - fxtwitter-style embed proxy for are.na videos and GIFs.
+fxarena.py - fxtwitter-style embed proxy for are.na videos and GIFs.
 
 Uploading a video to are.na gives you a block page Discord won't unfurl as a
 playable video. Point Discord at this CGI instead and it unfurls an inline
@@ -9,10 +9,10 @@ player. GIFs use the original animated image. Humans get bounced to are.na.
 tilde.club format: drop this file in ~/public_html/cgi-bin/, chmod +x it.
 
 Usage (any of):
-  https://tilde.club/~you/cgi-bin/fxarena.cgi/block/12345678
-  https://tilde.club/~you/cgi-bin/fxarena.cgi/12345678
-  https://tilde.club/~you/cgi-bin/fxarena.cgi?id=12345678
-  https://tilde.club/~you/cgi-bin/fxarena.cgi?url=https://www.are.na/block/12345678
+  https://tilde.club/~you/cgi-bin/fxarena.py/block/12345678
+  https://tilde.club/~you/cgi-bin/fxarena.py/12345678
+  https://tilde.club/~you/cgi-bin/fxarena.py?id=12345678
+  https://tilde.club/~you/cgi-bin/fxarena.py?url=https://www.are.na/block/12345678
 """
 
 import html
@@ -35,7 +35,7 @@ BOT_UA = (
 
 
 def get_block_id(query):
-    """Read a block path, bare ID, or are.na URL, not unrelated query digits."""
+    """Return the last block-sized number in a path or are.na URL."""
     candidates = [os.environ.get("PATH_INFO", "")]
     candidates.extend(query[key][0] for key in ("id", "u", "url", "block") if key in query)
     for candidate in candidates:
@@ -45,9 +45,11 @@ def get_block_id(query):
             continue
         if url.netloc and url.hostname not in {"are.na", "www.are.na"}:
             continue
-        match = re.fullmatch(r"/?(?:(?:channel/[^/]+/)?block/)?([0-9]{5,12})/?", url.path)
-        if match:
-            return match.group(1)
+        # Block URLs can include numeric channel IDs and digits in their slugs.
+        # The block ID is the last path number that fits the API's ID shape.
+        matches = re.findall(r"(?<![0-9])([0-9]{5,12})(?![0-9])", url.path)
+        if matches:
+            return matches[-1]
     return None
 
 
@@ -191,9 +193,9 @@ def usage_page():
 <h1>fxarena</h1>
 <p>fxtwitter for are.na videos and GIFs. Give it a block:</p>
 <ul>
-  <li><code>fxarena.cgi/block/12345678</code></li>
-  <li><code>fxarena.cgi?id=12345678</code></li>
-  <li><code>fxarena.cgi?url=https://www.are.na/block/12345678</code></li>
+  <li><code>fxarena.py/block/12345678</code></li>
+  <li><code>fxarena.py?id=12345678</code></li>
+  <li><code>fxarena.py?url=https://www.are.na/block/12345678</code></li>
 </ul>
 <p>Paste the fxarena URL in Discord to embed a video or GIF.
 Other blocks just bounce to are.na.</p>

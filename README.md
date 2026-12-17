@@ -17,6 +17,7 @@ Swap the are.na block URL for the fxarena one and paste it in Discord:
 ```
 https://tilde.club/~you/cgi-bin/fxarena.py/block/12345678
 https://tilde.club/~you/cgi-bin/fxarena.py/12345678
+https://tilde.club/~you/cgi-bin/fxarena.py?12345678
 https://tilde.club/~you/cgi-bin/fxarena.py?id=12345678
 https://tilde.club/~you/cgi-bin/fxarena.py?url=https://www.are.na/block/12345678
 ```
@@ -33,8 +34,10 @@ Unsupported blocks and private or missing blocks redirect to are.na as well.
 ## Notes
 
 - No API token needed: block metadata comes from are.na's public v3 API.
-- Discord caches previews. Add a fresh query parameter such as `?v=2` when
-  sharing a link after updating the CGI.
+- Discord caches previews. Add a fresh query parameter such as `?v=2` to a
+  block path when sharing a link after updating the CGI, for example
+  `fxarena.py/block/12345678?v=2`. A bare all-digit query string is also a
+  block ID, while key/value parameters like `?v=2` are not.
 - Run `python3 -m unittest -v` for the offline tests.
 
 ## Slop disclaimer

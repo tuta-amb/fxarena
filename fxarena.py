@@ -37,6 +37,11 @@ BOT_UA = (
 def get_block_id(query):
     """Return the last block-sized number in a path or are.na URL."""
     candidates = [os.environ.get("PATH_INFO", "")]
+    raw_query = os.environ.get("QUERY_STRING", "")
+    # A query containing only a block ID is a supported shorthand. Do not
+    # treat numeric key=value parameters such as ?v=2 as block IDs.
+    if re.fullmatch(r"[0-9]{5,12}", raw_query):
+        candidates.append(raw_query)
     candidates.extend(query[key][0] for key in ("id", "u", "url", "block") if key in query)
     for candidate in candidates:
         try:

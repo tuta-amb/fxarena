@@ -122,6 +122,7 @@ class TestFxArena(unittest.TestCase):
         cases = (
             ('id=12345678', '', '12345678'),
             ('', '/12345678', '12345678'),
+            ('', '/block/12345678', '12345678'),
             ('url=https%3A%2F%2Fwww.are.na%2Fblock%2F12345678', '', '12345678'),
             ('url=https%3A%2F%2Fwww.are.na%2Fchannel%2F234567%2Fchannel-2026%2Fblock%2F34567890', '', '34567890'),
             ('url=https%3A%2F%2Fwww.are.na%2Fchannel%2F246810%2Fmy-channel-2025%2Fblock%2F45678901', '', '45678901'),
@@ -133,5 +134,14 @@ class TestFxArena(unittest.TestCase):
                 self.assertIn('200 OK', status)
                 self.assertEqual(tags['og:url'], f'https://www.are.na/block/{expected_id}')
 
-        _, body, _ = self.render(query='v=12345678', path='')
-        self.assertIn('<h1>fxarena</h1>', body)
+        _, _, tags = self.render(self.gif, query='12345678', path='')
+        self.assertEqual(tags['og:url'], 'https://www.are.na/block/12345678')
+
+        for query in ('v=2', 'v=12345678'):
+            with self.subTest(ignored_query=query):
+                _, body, _ = self.render(query=query, path='')
+                self.assertIn('<h1>fxarena</h1>', body)
+
+        # An explicit id parameter remains a supported block-id form.
+        _, _, tags = self.render(self.gif, query='id=87654321', path='')
+        self.assertEqual(tags['og:url'], 'https://www.are.na/block/87654321')
